@@ -1,0 +1,468 @@
+{
+  "name": "MS Project → monday.com | Sync Completo",
+  "description": "Recibe webhooks desde MS Project y crea/actualiza Items en monday.com con lógica de upsert.",
+  "version": "1.0.0",
+
+  "modules": [
+    {
+      "id": 1,
+      "type": "webhook:CustomWebHook",
+      "name": "1. Recibir Evento MS Project",
+      "config": {
+        "hookName": "ms-project-events",
+        "method": "POST",
+        "headers": {
+          "X-Webhook-Secret": "{{env.MAKE_WEBHOOK_SECRET}}"
+        },
+        "dataStructure": {
+          "event_type":        "text",
+          "event_timestamp":   "date",
+          "connector_version": "text",
+          "project": {
+            "id":          "text",
+            "name":        "text",
+            "manager":     "text",
+            "start_date":  "date",
+            "finish_date": "date"
+          },
+          "task_uid":           "text",
+          "task_id":            "text",
+          "task_name":          "text",
+          "task_notes":         "text",
+          "task_wbs":           "text",
+          "task_outline_lvl":   "number",
+          "start_date":         "date",
+          "finish_date":        "date",
+          "baseline_start":     "date",
+          "baseline_finish":    "date",
+          "percent_complete":   "number",
+          "status":             "text",
+          "cost":               "number",
+          "actual_cost":        "number",
+          "remaining_cost":     "number",
+          "priority":           "text",
+          "critical":           "boolean",
+          "milestone":          "boolean",
+          "assignees": [
+            {
+              "name":        "text",
+              "units":       "number",
+              "actual_work": "text",
+              "remaining":   "text"
+            }
+          ],
+          "previous": {
+            "percent_complete": "number",
+            "start":            "date",
+            "finish":           "date",
+            "resources":        "text"
+          }
+        }
+      }
+    },
+
+    {
+      "id": 2,
+      "type": "builtin:BasicRouter",
+      "name": "2. Router por Tipo de Evento",
+      "routes": [
+        {
+          "id": "route_created",
+          "label": "Tarea Creada",
+          "filter": "{{1.event_type}} = \"task_created\" OR {{1.event_type}} = \"task_sync\""
+        },
+        {
+          "id": "route_progress",
+          "label": "Progreso Actualizado",
+          "filter": "{{1.event_type}} = \"progress_changed\""
+        },
+        {
+          "id": "route_dates",
+          "label": "Fechas Cambiadas",
+          "filter": "{{1.event_type}} = \"dates_changed\""
+        },
+        {
+          "id": "route_resource",
+          "label": "Recurso Asignado",
+          "filter": "{{1.event_type}} = \"resource_assigned\""
+        },
+        {
+          "id": "route_deleted",
+          "label": "Tarea Eliminada",
+          "filter": "{{1.event_type}} = \"task_deleted\""
+        }
+      ]
+    },
+
+    {
+      "id": 3,
+      "type": "http:ActionSendData",
+      "name": "3a. [Crear] Buscar Item Existente en monday.com",
+      "route": "route_created",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "query ($board: ID!, $term: String!) { items_page_by_column_values(limit: 1, board_id: $board, columns: [{column_id: \"ms_project_uid\", column_values: [$term]}]) { items { id name } } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "term":  "{{1.task_uid}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 4,
+      "type": "builtin:BasicRouter",
+      "name": "3b. ¿Existe el Item?",
+      "route": "route_created",
+      "routes": [
+        {
+          "id": "route_do_create",
+          "label": "No existe → Crear",
+          "filter": "{{length(3.data.items_page_by_column_values.items)}} = 0"
+        },
+        {
+          "id": "route_do_update",
+          "label": "Ya existe → Actualizar",
+          "filter": "{{length(3.data.items_page_by_column_values.items)}} > 0"
+        }
+      ]
+    },
+
+    {
+      "id": 5,
+      "type": "http:ActionSendData",
+      "name": "4. [Crear] Crear Item en monday.com",
+      "route": "route_do_create",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $name: String!, $cols: JSON!) { create_item(board_id: $board, item_name: $name, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "name":  "{{1.task_name}}",
+            "cols": {
+              "ms_project_uid":  "{{1.task_uid}}",
+              "ms_project_id":   "{{1.task_id}}",
+              "ms_wbs":          "{{1.task_wbs}}",
+              "project_name":    "{{1.project.name}}",
+              "status":          { "label": "{{upper(1.status)}}" },
+              "date_start":      { "date": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}" },
+              "date_end":        { "date": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "timeline":        { "from": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}", "to": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "numbers_progress":"{{1.percent_complete}}",
+              "numbers_cost":    "{{1.cost}}",
+              "checkbox_critical": { "checked": "{{if(1.critical, \"true\", \"false\")}}" },
+              "checkbox_milestone": { "checked": "{{if(1.milestone, \"true\", \"false\")}}" },
+              "priority":        { "label": "{{upper(1.priority)}}" },
+              "long_text_notes": { "text": "{{1.task_notes}}" },
+              "text_assignees":  "{{join(map(1.assignees, \"name\"), \", \")}}",
+              "last_sync":       { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 6,
+      "type": "http:ActionSendData",
+      "name": "4b. [Actualizar] Actualizar Item Existente",
+      "route": "route_do_update",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $item: ID!, $cols: JSON!) { change_multiple_column_values(board_id: $board, item_id: $item, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "item":  "{{3.data.items_page_by_column_values.items[].id}}",
+            "cols": {
+              "status":          { "label": "{{upper(1.status)}}" },
+              "date_start":      { "date": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}" },
+              "date_end":        { "date": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "timeline":        { "from": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}", "to": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "numbers_progress":"{{1.percent_complete}}",
+              "numbers_cost":    "{{1.cost}}",
+              "checkbox_critical": { "checked": "{{if(1.critical, \"true\", \"false\")}}" },
+              "priority":        { "label": "{{upper(1.priority)}}" },
+              "text_assignees":  "{{join(map(1.assignees, \"name\"), \", \")}}",
+              "last_sync":       { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 7,
+      "type": "http:ActionSendData",
+      "name": "5. [Progreso] Actualizar % Avance",
+      "route": "route_progress",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "query ($board: ID!, $uid: String!) { items_page_by_column_values(limit: 1, board_id: $board, columns: [{column_id: \"ms_project_uid\", column_values: [$uid]}]) { items { id } } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "uid":   "{{1.task_uid}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 8,
+      "type": "http:ActionSendData",
+      "name": "5b. [Progreso] Aplicar cambio de progreso",
+      "route": "route_progress",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $item: ID!, $cols: JSON!) { change_multiple_column_values(board_id: $board, item_id: $item, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "item":  "{{7.data.items_page_by_column_values.items[].id}}",
+            "cols": {
+              "numbers_progress": "{{1.percent_complete}}",
+              "status":           { "label": "{{upper(1.status)}}" },
+              "last_sync":        { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 9,
+      "type": "http:ActionSendData",
+      "name": "6. [Fechas] Actualizar Timeline",
+      "route": "route_dates",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "query ($board: ID!, $uid: String!) { items_page_by_column_values(limit: 1, board_id: $board, columns: [{column_id: \"ms_project_uid\", column_values: [$uid]}]) { items { id } } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "uid":   "{{1.task_uid}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 10,
+      "type": "http:ActionSendData",
+      "name": "6b. [Fechas] Aplicar nuevas fechas",
+      "route": "route_dates",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $item: ID!, $cols: JSON!) { change_multiple_column_values(board_id: $board, item_id: $item, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "item":  "{{9.data.items_page_by_column_values.items[].id}}",
+            "cols": {
+              "date_start": { "date": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}" },
+              "date_end":   { "date": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "timeline":   { "from": "{{formatDate(1.start_date, \"YYYY-MM-DD\")}}", "to": "{{formatDate(1.finish_date, \"YYYY-MM-DD\")}}" },
+              "last_sync":  { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 11,
+      "type": "http:ActionSendData",
+      "name": "7. [Recurso] Actualizar Asignación",
+      "route": "route_resource",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "query ($board: ID!, $uid: String!) { items_page_by_column_values(limit: 1, board_id: $board, columns: [{column_id: \"ms_project_uid\", column_values: [$uid]}]) { items { id } } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "uid":   "{{1.task_uid}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 12,
+      "type": "http:ActionSendData",
+      "name": "7b. [Recurso] Aplicar asignación",
+      "route": "route_resource",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $item: ID!, $cols: JSON!) { change_multiple_column_values(board_id: $board, item_id: $item, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "item":  "{{11.data.items_page_by_column_values.items[].id}}",
+            "cols": {
+              "text_assignees": "{{join(map(1.assignees, \"name\"), \", \")}}",
+              "last_sync":      { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 13,
+      "type": "http:ActionSendData",
+      "name": "8. [Eliminar] Archivar Item en monday.com",
+      "route": "route_deleted",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "query ($board: ID!, $uid: String!) { items_page_by_column_values(limit: 1, board_id: $board, columns: [{column_id: \"ms_project_uid\", column_values: [$uid]}]) { items { id } } }",
+          "variables": {
+            "board": "{{env.MONDAY_BOARD_ID}}",
+            "uid":   "{{1.task_uid}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 14,
+      "type": "http:ActionSendData",
+      "name": "8b. [Eliminar] Archivar Item",
+      "route": "route_deleted",
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($item: ID!) { archive_item(item_id: $item) { id } }",
+          "variables": {
+            "item": "{{13.data.items_page_by_column_values.items[].id}}"
+          }
+        },
+        "parseResponse": true
+      }
+    },
+
+    {
+      "id": 15,
+      "type": "http:ActionSendData",
+      "name": "9. Notificar Error (Fallback)",
+      "fallback": true,
+      "config": {
+        "url": "https://api.monday.com/v2",
+        "method": "POST",
+        "headers": {
+          "Authorization": "{{env.MONDAY_API_KEY}}",
+          "Content-Type":  "application/json",
+          "API-Version":   "2024-01"
+        },
+        "body": {
+          "query": "mutation ($board: ID!, $name: String!, $cols: JSON!) { create_item(board_id: $board, item_name: $name, column_values: $cols) { id } }",
+          "variables": {
+            "board": "{{env.MONDAY_ERROR_BOARD_ID}}",
+            "name":  "ERROR SYNC: {{1.task_name}}",
+            "cols": {
+              "status":     { "label": "ERROR" },
+              "long_text_notes": { "text": "{{error.message}} | Event: {{1.event_type}} | UID: {{1.task_uid}}" },
+              "last_sync":  { "date": "{{formatDate(now, \"YYYY-MM-DD\")}}", "time": "{{formatDate(now, \"HH:mm:ss\")}}" }
+            }
+          }
+        }
+      }
+    }
+  ],
+
+  "settings": {
+    "maxErrors":       3,
+    "autoCommit":      true,
+    "autoCommitTriggerLast": true,
+    "scheduling": {
+      "type": "instant"
+    }
+  },
+
+  "environment_variables": {
+    "MAKE_WEBHOOK_SECRET":   "← Generar token aleatorio seguro",
+    "MONDAY_API_KEY":        "← Bearer token de monday.com API",
+    "MONDAY_BOARD_ID":       "← ID del tablero monday.com destino",
+    "MONDAY_ERROR_BOARD_ID": "← ID del tablero de errores (opcional)"
+  }
+}

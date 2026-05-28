@@ -1,0 +1,186 @@
+{
+  "board": {
+    "name": "MS Project Sync",
+    "description": "Tablero sincronizado automáticamente desde Microsoft Project via Make.com",
+    "board_kind": "public",
+    "columns": [
+      {
+        "id": "name",
+        "title": "Nombre de Tarea",
+        "type": "name"
+      },
+      {
+        "id": "ms_project_uid",
+        "title": "MS Project UID",
+        "type": "text",
+        "description": "Identificador único de tarea en MS Project (no editar)"
+      },
+      {
+        "id": "ms_project_id",
+        "title": "MS Project ID",
+        "type": "text"
+      },
+      {
+        "id": "ms_wbs",
+        "title": "WBS",
+        "type": "text",
+        "description": "Código de desglose de trabajo"
+      },
+      {
+        "id": "project_name",
+        "title": "Proyecto",
+        "type": "text"
+      },
+      {
+        "id": "status",
+        "title": "Estado",
+        "type": "status",
+        "labels": [
+          { "id": 0,  "name": "NOT_STARTED", "color": "#c4c4c4" },
+          { "id": 1,  "name": "IN_PROGRESS",  "color": "#fdab3d" },
+          { "id": 2,  "name": "DONE",          "color": "#00c875" },
+          { "id": 3,  "name": "ERROR",          "color": "#e2445c" },
+          { "id": 4,  "name": "ON_HOLD",        "color": "#579bfc" }
+        ]
+      },
+      {
+        "id": "priority",
+        "title": "Prioridad",
+        "type": "status",
+        "labels": [
+          { "id": 0, "name": "LOW",      "color": "#c4c4c4" },
+          { "id": 1, "name": "MEDIUM",   "color": "#fdab3d" },
+          { "id": 2, "name": "HIGH",     "color": "#e2445c" },
+          { "id": 3, "name": "CRITICAL", "color": "#7e3b8a" }
+        ]
+      },
+      {
+        "id": "numbers_progress",
+        "title": "% Avance",
+        "type": "numbers",
+        "settings": {
+          "unit": { "symbol": "%", "direction": "right" }
+        }
+      },
+      {
+        "id": "date_start",
+        "title": "Fecha Inicio",
+        "type": "date"
+      },
+      {
+        "id": "date_end",
+        "title": "Fecha Fin",
+        "type": "date"
+      },
+      {
+        "id": "timeline",
+        "title": "Timeline",
+        "type": "timeline"
+      },
+      {
+        "id": "numbers_cost",
+        "title": "Costo ($)",
+        "type": "numbers",
+        "settings": {
+          "unit": { "symbol": "$", "direction": "left" }
+        }
+      },
+      {
+        "id": "text_assignees",
+        "title": "Asignados (MS Project)",
+        "type": "text"
+      },
+      {
+        "id": "checkbox_critical",
+        "title": "Ruta Crítica",
+        "type": "checkbox"
+      },
+      {
+        "id": "checkbox_milestone",
+        "title": "Hito",
+        "type": "checkbox"
+      },
+      {
+        "id": "long_text_notes",
+        "title": "Notas",
+        "type": "long_text"
+      },
+      {
+        "id": "last_sync",
+        "title": "Última Sincronización",
+        "type": "date",
+        "settings": {
+          "include_time": true
+        }
+      }
+    ],
+    "groups": [
+      { "id": "group_active",    "title": "Tareas Activas",    "color": "#037f4c" },
+      { "id": "group_pending",   "title": "Tareas Pendientes", "color": "#fdab3d" },
+      { "id": "group_completed", "title": "Completadas",       "color": "#00c875" },
+      { "id": "group_critical",  "title": "Ruta Crítica",      "color": "#e2445c" }
+    ],
+    "views": [
+      {
+        "name": "Gantt / Timeline",
+        "type": "timeline",
+        "settings": {
+          "timeline_column_id": "timeline"
+        }
+      },
+      {
+        "name": "Por Estado",
+        "type": "kanban",
+        "settings": {
+          "grouping_column_id": "status"
+        }
+      },
+      {
+        "name": "Carga de Recursos",
+        "type": "workload",
+        "settings": {
+          "person_column_id": "text_assignees"
+        }
+      }
+    ],
+    "automations": [
+      {
+        "name": "Notificar hito completado",
+        "trigger": {
+          "type": "column_change",
+          "column_id": "status",
+          "value": "DONE"
+        },
+        "condition": {
+          "column_id": "checkbox_milestone",
+          "value": true
+        },
+        "action": {
+          "type": "notify_subscribers",
+          "message": "El hito '{{item.name}}' del proyecto '{{item.project_name}}' fue completado."
+        }
+      },
+      {
+        "name": "Alertar tarea crítica retrasada",
+        "trigger": {
+          "type": "date_arrives",
+          "column_id": "date_end",
+          "offset_days": -2
+        },
+        "condition": {
+          "column_id": "checkbox_critical",
+          "value": true,
+          "and": {
+            "column_id": "numbers_progress",
+            "operator": "less_than",
+            "value": 100
+          }
+        },
+        "action": {
+          "type": "notify_subscribers",
+          "message": "ALERTA: La tarea crítica '{{item.name}}' vence en 2 días y está al {{item.numbers_progress}}%."
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+.env
+*.mpp
+ms-project-connector/project-state.json
+node_modules/
